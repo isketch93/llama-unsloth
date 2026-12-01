@@ -62,3 +62,8 @@ jobs:
           tags: |
             ${{ steps.rel.outputs.image }}:latest
             ${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.tag }}
+      - name: Emergency Stop
+        if: github.event.inputs.emergency_stop == 'true'
+        run: |
+          echo "Emergency stop requested"
+          exit 1
