@@ -1,0 +1,40 @@
+name: betelgeuse
+services:
+  betelgeuse:
+    image: ghcr.io/isketch93/betelgeuse:latest
+    container_name: betelgeuse
+    restart: "no"                                  # metti unless-stopped quando funziona
+    network_mode: bridge
+    ports:
+      - "2563:8080"
+    volumes:
+      - /media/Vault/AppData/betelgeuse:/data
+    environment:
+      TZ: Europe/Rome
+      NVIDIA_VISIBLE_DEVICES: all
+    command: ["serve", "inkling-2-mini"]
+    shm_size: 2gb
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["0"]
+    x-casaos:
+      title:
+        en_us: Betelgeuse
+      port_map: "2563"
+      scheme: http
+      index: /betelgeuse
+x-casaos:
+  architectures: [amd64]
+  main: betelgeuse
+  title:
+    en_us: Betelgeuse
+  category: AI
+  port_map: "2563"
