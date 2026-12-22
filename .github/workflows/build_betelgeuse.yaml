@@ -1,0 +1,65 @@
+name: Build Betelgeuse image
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"    # ogni 6 ore, sfasato rispetto agli altri due
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ricostruisci anche se il tag esiste già"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ultima release di Betelgeuse-AI/Betelgeuse
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh api repos/Betelgeuse-AI/Betelgeuse/releases/latest --jq .tag_name)
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$OWNER/betelgeuse" >> "$GITHUB_OUTPUT"
+          echo "Ultima release: $TAG"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Già costruita?
+        id: chk
+        run: |
+          if [ "${{ inputs.force }}" != "true" ] && \
+             docker manifest inspect "${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.tag }}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Immagine già aggiornata, niente da fare."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.chk.outputs.skip == 'false'
+
+      - name: Build e push
+        if: steps.chk.outputs.skip == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: betelgeuse
+          push: true
+          build-args: |
+            BEL_VERSION=${{ steps.rel.outputs.version }}
+          tags: |
+            ${{ steps.rel.outputs.image }}:latest
+            ${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.tag }}
