@@ -1,0 +1,66 @@
+name: Build Strata Relic image
+
+on:
+  schedule:
+    - cron: "45 3 * * 1"       # ogni lunedì: controlla se Relic ha novità
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ricostruisci anche se il tag esiste già"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ultimo commit di KyokoTanaami/strata-relic
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(gh api repos/KyokoTanaami/strata-relic/commits/main --jq .sha)
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=${SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$OWNER/strata-relic" >> "$GITHUB_OUTPUT"
+          echo "Relic: $SHA"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Già costruita?
+        id: chk
+        run: |
+          if [ "${{ inputs.force }}" != "true" ] && \
+             docker manifest inspect "${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Immagine già aggiornata, niente da fare."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.chk.outputs.skip == 'false'
+
+      - name: Build e push
+        if: steps.chk.outputs.skip == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: strata-relic
+          push: true
+          build-args: |
+            RELIC_REF=${{ steps.rel.outputs.sha }}
+          tags: |
+            ${{ steps.rel.outputs.image }}:latest
+            ${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}
