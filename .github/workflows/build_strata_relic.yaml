@@ -1,5 +1,16 @@
 name: Build Strata Relic image
 
+# Costruisce l'immagine da SORGENTE: Strata v0.2.37 + i due patch di Relic + il patch dei flag CMake,
+# usando il tools/docker/Dockerfile.src upstream (stessa logica di packaging/verifica delle immagini ufficiali).
+#
+# Rispetto alla versione precedente:
+#   1) builder CUDA slim (builder.Dockerfile) invece di nvidia/cuda:*-devel  -> risolve "no space left on device"
+#   2) passo di liberazione dello spazio sul runner prima della build
+#   3) il motore Relic viene compilato DENTRO l'engine component package: entra in
+#      /opt/strata/components/engine/... con engine-component.json valido, quindi l'entrypoint avvia davvero Relic
+#   4) flag CMake di Relic (q4_lite ecc.) iniettati nel Dockerfile.src via patch verificata
+#   5) verifica post-build che il manifest dell'engine esista (prova che Relic sia cablato)
+
 on:
   schedule:
     - cron: "45 3 * * 1"       # ogni lunedì: controlla se Relic ha novità
@@ -9,17 +20,46 @@ on:
         description: "Ricostruisci anche se il tag esiste già"
         type: boolean
         default: false
+      vision:
+        description: "Compila anche il lettore di immagini (strata-vision): build più lenta"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   packages: write
 
+# Un solo job alla volta: due build CUDA in parallelo riempirebbero il disco del runner.
+concurrency:
+  group: strata-relic-build
+  cancel-in-progress: false
+
+env:
+  # Strata v0.2.37: il commit esatto contro cui i patch di Relic sono scritti (verificato: i due patch
+  # si applicano in sequenza senza errori). Se il tag upstream si movesse, il job fallisce subito qui.
+  UPSTREAM_TAG: v0.2.37
+  UPSTREAM_COMMIT: 7c98495a367b22cd968bb46f0a474058dbaf377b
+  CUDA_ARCHITECTURES: "86"     # RTX 3060 (Ampere). Una sola arch = build più corta e meno disco.
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 150
+
     steps:
       - uses: actions/checkout@v4
+
+      - name: Libera spazio sul runner
+        run: |
+          echo "--- prima ---"; df -h / /var/lib/docker 2>/dev/null || df -h /
+          # Toolchain preinstallate che questa build non usa. Ogni rm è protetto: se il path non c'è, nessun errore.
+          for p in /usr/local/lib/android /usr/local/julia /usr/share/dotnet /opt/ghc \
+                   /usr/local/share/powershell /opt/microsoft /usr/local/lib/node_modules; do
+            [ -e "$p" ] && sudo rm -rf "$p" || true
+          done
+          sudo docker system prune -af --volumes >/dev/null 2>&1 || true
+          sudo apt-get clean || true
+          echo "--- dopo ---"; df -h / /var/lib/docker 2>/dev/null || df -h /
 
       - name: Ultimo commit di KyokoTanaami/strata-relic
         id: rel
@@ -28,16 +68,12 @@ jobs:
         run: |
           SHA=$(gh api repos/KyokoTanaami/strata-relic/commits/main --jq .sha)
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "short=${SHA:0:7}" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$OWNER/strata-relic" >> "$GITHUB_OUTPUT"
+          {
+            echo "sha=$SHA"
+            echo "short=${SHA:0:7}"
+            echo "image=ghcr.io/$OWNER/strata-relic"
+          } >> "$GITHUB_OUTPUT"
           echo "Relic: $SHA"
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Già costruita?
         id: chk
@@ -45,22 +81,88 @@ jobs:
           if [ "${{ inputs.force }}" != "true" ] && \
              docker manifest inspect "${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Immagine già aggiornata, niente da fare."
+            echo "Immagine già aggiornata per ${{ steps.rel.outputs.short }}, niente da fare."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         if: steps.chk.outputs.skip == 'false'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Builder CUDA slim
+        if: steps.chk.outputs.skip == 'false'
+        working-directory: strata-relic
+        run: |
+          docker build -t strata-relic-builder:slim -f builder.Dockerfile .
+          df -h /
+
+      - name: Sorgente Strata ${{ env.UPSTREAM_TAG }} + patch Relic
+        if: steps.chk.outputs.skip == 'false'
+        run: |
+          set -eux
+          # I patch Vivono nel repo upstream di Relic: li prendo dallo stesso SHA che ho taggato l'immagine,
+          # così i patch e il binario corrispondono sempre. (NON stanno nella tua repo.)
+          git clone --depth 1 https://github.com/KyokoTanaami/strata-relic relic-src
+          if [ "$(git -C relic-src rev-parse HEAD)" != "${{ steps.rel.outputs.sha }}" ]; then
+            echo "ERRORE: relic-src non corrisponde allo SHA taggato."; exit 1
+          fi
+          git clone --depth 1 --branch "${UPSTREAM_TAG}" https://github.com/Niko1221/Strata strata-src
+          cd strata-src
+          got="$(git rev-parse HEAD)"
+          if [ "$got" != "${UPSTREAM_COMMIT}" ]; then
+            echo "ERRORE: $UPSTREAM_TAG punta a $got, non a ${UPSTREAM_COMMIT}."
+            echo "I patch di Relic sono scritti per quel commit: aggiorna UPSTREAM_COMMIT/UPSTREAM_TAG o riporta i patch."
+            exit 1
+          fi
+          # 1-2) i due patch di Relic sull'engine; 3) il mio patch sui flag CMake nel Dockerfile.src upstream.
+          git apply "../relic-src/patches/custom-strata-vs-v0.2.37.patch"
+          git apply "../relic-src/patches/linux-gcc-build-fix.patch"
+          git apply "../strata-relic/patches/relic-dockerfile-src-flags.patch"
+          grep -n 'STRATA_GEOMETRY=q4_lite' tools/docker/Dockerfile.src
 
       - name: Build e push
         if: steps.chk.outputs.skip == 'false'
-        uses: docker/build-push-action@v6
-        with:
-          context: strata-relic
-          push: true
-          build-args: |
-            RELIC_REF=${{ steps.rel.outputs.sha }}
-          tags: |
-            ${{ steps.rel.outputs.image }}:latest
-            ${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}
+        run: |
+          set -eux
+          cd strata-src
+          # input booleano: GitHub passa "true"/"false", qui diventa 0/1 per Dockerfile.src
+          if [ "${{ inputs.vision }}" = "true" ]; then BUILD_VISION=1; else BUILD_VISION=0; fi
+          echo "BUILD_VISION=$BUILD_VISION (CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES})"
+          tags="${{ steps.rel.outputs.image }}:latest ${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}"
+          docker build \
+            -f tools/docker/Dockerfile.src \
+            --build-arg CUDA_IMAGE=strata-relic-builder:slim \
+            --build-arg RUNTIME_BASE=ubuntu:24.04 \
+            --build-arg CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" \
+            --build-arg BUILD_HY4=0 \
+            --build-arg BUILD_INKLING=0 \
+            --build-arg BUILD_VISION="${BUILD_VISION}" \
+            --build-arg STRATA_COMMIT="${UPSTREAM_COMMIT}" \
+            --build-arg STRATA_VERSION="relic-${{ steps.rel.outputs.short }}" \
+            -t ${{ steps.rel.outputs.image }}:latest \
+            -t "${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}" \
+            .
+          df -h /
+          docker push "${{ steps.rel.outputs.image }}:latest"
+          docker push "${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}"
+
+      - name: Verifica che Relic sia davvero dentro l'immagine
+        if: steps.chk.outputs.skip == 'false'
+        run: |
+          set -eux
+          img="${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.short }}"
+          # Il pacchetto engine deve avere il manifest: senza quello l'entrypoint non lo trova e parte Strata stock.
+          docker run --rm --entrypoint /bin/sh "$img" -c '
+            set -e
+            ls -d /opt/strata/components/engine/*/ >/dev/null
+            found=$(find /opt/strata/components/engine -name engine-component.json | head -1)
+            test -n "$found" || { echo "MANIFEST ENGINE MANCANTE"; exit 1; }
+            exe=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"entrypoint\"])" "$found")
+            test -x "/opt/strata/components/engine/$(dirname "$found")/$exe" || { echo "ENTRYPOINT NON ESEGUIBILE"; exit 1; }
+            echo "engine package: $found (exe: $exe)"
+          '
+          echo "OK: immagine pubblicata come $img"
