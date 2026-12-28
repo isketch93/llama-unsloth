@@ -1,0 +1,47 @@
+name: strata-relic
+services:
+  strata-relic:
+    image: ghcr.io/isketch93/strata-relic:latest
+    container_name: strata-relic
+    restart: "no"                                  # metti unless-stopped quando funziona
+    network_mode: bridge
+    ports:
+      - "2564:8080"                                # 2563 è preso da betelgeuse
+    volumes:
+      - /media/Vault/AppData/strata-relic:/data            # stato, preset, log (persistente)
+      - /media/Vault/models/qwen4-35b-a3b:/models:ro       # i TUOI file: cartella con .gguf/.strata (sola lettura)
+    environment:
+      TZ: Europe/Rome
+      NVIDIA_VISIBLE_DEVICES: all
+      MODEL_PATH: /models                          # niente download: usa i file montati
+      API_KEY: cambiami-questa-chiave-lunga         # OBBLIGATORIO: il server non serve fuori da loopback senza chiave
+      # FAMILY/MODEL: se i file montati sono quelli giusti puoi lasciarli commented;
+      # il launcher sceglie il modello dai file presenti. Scommenta solo se vuoi forzare:
+      # FAMILY: qwen4
+      # MODEL: IQ3_XXS
+    shm_size: 2gb
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["0"]
+    x-casaos:
+      title:
+        en_us: Strata Relic
+      port_map: "2564"
+      scheme: http
+      index: /strata-relic
+
+x-casaos:
+  architectures: [amd64]
+  main: strata-relic
+  title:
+    en_us: Strata Relic
+  category: AI
+  port_map: "2564"
