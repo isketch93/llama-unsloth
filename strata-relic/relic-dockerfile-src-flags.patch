@@ -1,0 +1,11 @@
+--- a/tools/docker/Dockerfile.src
++++ b/tools/docker/Dockerfile.src
+@@ -55,6 +55,7 @@
+     /venv/bin/cmake -G Ninja -S engine -B build -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF \
+         -DSTRATA_EXPERIMENTAL_SM60=$sm60 -DSTRATA_BUILD_HY4=$hy4 -DSTRATA_BUILD_INKLING=$ink -DSTRATA_BUILD_LING32=$ling -DLING32_CUDA=$ling "-DLING32_CUDA_ARCH=${lingarch:-86}" \
+         -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_BUILD_HY4_FLASH=ON \
++        -DSTRATA_GEOMETRY=q4_lite -DSTRATA_WINDOW_MAX_T=64 -DSTRATA_Q4S=ON -DSTRATA_OWN_CPU_QUANT=ON -DSTRATA_WERROR=OFF \
+         "-DCMAKE_CUDA_ARCHITECTURES=${real};${last}-virtual"; \
+     . tools/packaging/engine_targets.sh; targets=$(engine_targets /venv/bin/cmake build); \
+     [ "$BUILD_HY4" = "1" ] && targets="$targets strata-hy4" || true; \
+
