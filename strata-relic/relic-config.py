@@ -64,6 +64,7 @@ def main():
     ap.add_argument("--expert-profile")
     ap.add_argument("--drafter", help="pack del drafter DFlash2")
     ap.add_argument("--draft-vocab")
+    ap.add_argument("--mmproj", help="file mmproj per le immagini (lettore di immagini ufficiale)")
     ap.add_argument("--log")
     opts = ap.parse_args()
 
@@ -127,7 +128,18 @@ def main():
     out["env"] = env
     out["lib_dirs"] = lib_dirs
     out["model_name"] = (base.get("model_name") or "qwen4-35b-a3b") + "-relic"
-    out.pop("vision", None)            # il lettore di immagini ufficiale non e' abbinato al motore Relic
+    # Immagini: le legge un programma separato di Strata (config "vision"), il motore riceve solo --vision.
+    vision = dict(base.get("vision") or {})
+    if opts.mmproj and not vision:
+        sys.exit("La configurazione base non ha il lettore di immagini: avvia la preparazione con VISION=cpu, poi riprova.")
+    if vision:
+        if opts.mmproj:
+            vision["mmproj"] = opts.mmproj
+        out["vision"] = vision
+        if "--vision" in base_args and "--vision" not in args:
+            args.append("--vision")
+    else:
+        out.pop("vision", None)
     if opts.log:
         out["log"] = opts.log
 
@@ -136,6 +148,7 @@ def main():
         json.dump(out, fh, indent=2)
     print(f"Scritto {opts.out}")
     print(f"  motore : {out['exe']}")
+    print(f"  immagini: {'si' if out.get('vision') else 'no'}")
     print(f"  context: {flag_value(args, '--max-context')}  kv-resident: {flag_value(args, '--kv-resident')}  ram-heads: {flag_value(args, '--ple-ram-heads')}")
 
 
