@@ -74,13 +74,32 @@ def main():
         tpl = json.load(fh)
 
     base_args = [str(x) for x in base.get("args", [])]
+
+    # Il drafter DFlash2 di Strata sta nella configurazione ("draft_model" o "dflash2": {"pack"}), non negli argomenti;
+    # il vocabolario del drafter e' un file fornito con l'immagine.
+    def base_drafter():
+        v = flag_value(base_args, "--draft-model") or base.get("draft_model")
+        if not v and isinstance(base.get("dflash2"), dict):
+            v = base["dflash2"].get("pack")
+        return v
+
+    def base_vocab():
+        v = flag_value(base_args, "--mtp-draft-vocab") or flag_value(base_args, "--draft-vocab")
+        if v:
+            return v
+        sub = str(base.get("qwen4_draft_vocab") or "latin")
+        for cand in (f"/opt/strata/terminal/data/draft_vocab_{sub}.bin", "/opt/strata/terminal/data/draft_vocab_latin.bin",
+                     "/opt/strata/terminal/data/draft_vocab.bin"):
+            if os.path.isfile(cand):
+                return cand
+        return None
     values = {
         "<MODEL_PACK_DIR>": opts.pack or flag_value(base_args, "--pack"),
         "<MODEL_GGUF>": opts.native or flag_value(base_args, "--native"),
         "<ENGRAM_Q5_1>": opts.engram or flag_value(base_args, "--ple-gguf"),
         "<EXPERT_PROFILE>": opts.expert_profile or flag_value(base_args, "--expert-profile"),
-        "<DRAFTER_PACK>": opts.drafter or flag_value(base_args, "--draft-model"),
-        "<DRAFT_VOCAB>": opts.draft_vocab or flag_value(base_args, "--mtp-draft-vocab"),
+        "<DRAFTER_PACK>": opts.drafter or base_drafter(),
+        "<DRAFT_VOCAB>": opts.draft_vocab or base_vocab(),
     }
 
     args = []
